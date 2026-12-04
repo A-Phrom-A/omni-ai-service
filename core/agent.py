@@ -57,6 +57,25 @@ TOOLS_SCHEMA = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "build_product_bundle",
+            "description": (
+                "Curate a multi-item bundle or starter kit (e.g. back-to-school, art set, office set) "
+                "fitting a specific total budget and desired number of items."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "theme": {"type": "string", "description": "Theme or use-case (e.g. 'back to school', 'stationery', 'drawing')."},
+                    "budget": {"type": "number", "description": "Total maximum budget in THB."},
+                    "item_count": {"type": "integer", "description": "Desired number of distinct items (default 5)."},
+                },
+                "required": ["theme", "budget"],
+            },
+        },
+    },
 ]
 
 GREETING_RE = re.compile(
@@ -132,6 +151,17 @@ class OmniAIAgent:
         if name == "check_order_status":
             return json.dumps(self._check_order_webhook(args.get("order_id", "")), ensure_ascii=False)
 
+        if name == "build_product_bundle":
+            bundle = self.rag.build_bundle(
+                query=args.get("theme", "stationery"),
+                budget=float(args.get("budget", 1000)),
+                item_count=int(args.get("item_count", 5)),
+            )
+            for p in bundle["items"]:
+                if p.get("id") and p["id"] not in collected_product_ids:
+                    collected_product_ids.append(p["id"])
+            return json.dumps(bundle, ensure_ascii=False)
+
         return json.dumps({"error": f"Unknown tool: {name}"})
 
     def _call_openai_compatible(
@@ -159,8 +189,9 @@ class OmniAIAgent:
                 "1. For normal greetings/thanks/chit-chat, reply naturally WITHOUT calling any tool.\n"
                 "2. For store hours, contact info, promotions, tax invoices, warranty claim evidence, or troubleshooting, call `search_store_knowledge`.\n"
                 "3. For product recommendations or searches, call `search_products_rag`.\n"
-                "4. If the user's message is very vague (e.g. 'help', 'time') or tool confidence is low, ask 1 polite clarifying question with 2-3 options.\n"
-                "5. Keep exact product names, SKUs, prices, phone numbers, and order IDs unchanged. If human intervention is needed (refund/claim submission), advise switching to 'Talk to Admin'.\n"
+                "4. When the customer asks to curate a set/bundle of items within a budget or for a theme (e.g. '1500 THB for 10 items', 'back-to-school starter kit'), ALWAYS call `build_product_bundle`.\n"
+                "5. If the user's message is very vague (e.g. 'help', 'time') or tool confidence is low, ask 1 polite clarifying question with 2-3 options.\n"
+                "6. Keep exact product names, SKUs, prices, phone numbers, and order IDs unchanged. If human intervention is needed (refund/claim submission), advise switching to 'Talk to Admin'.\n"
                 f"{forbidden_rule}"
             ),
         }
@@ -185,6 +216,30 @@ class OmniAIAgent:
             return (resp2.choices[0].message.content or "").strip(), collected_product_ids
 
         return (msg.content or "").strip(), collected_product_ids
+
+    @staticmethod
+    def _extract_bundle_params(text: str) -> Optional[Dict[str, Any]]:
+        low = text.lower()
+        bundle_triggers = ["จัด", "เซต", "ชุด", "เปิดเทอม", "starter", "bundle", "set", "อย่าง", "งบ", "budget"]
+        if not any(t in low for t in bundle_triggers):
+            return None
+
+        budget = None
+        m_budget = (
+            re.search(r"(?:งบ|มี|ไม่เกิน|budget|under)\s*(\d+(?:\.\d+)?)", low)
+            or re.search(r"(\d+(?:\.\d+)?)\s*(?:บาท|thb)", low)
+        )
+        if m_budget:
+            budget = float(m_budget.group(1))
+
+        count = 5
+        m_count = re.search(r"(\d+)\s*(?:อย่าง|ชิ้น|รายการ|items?)", low)
+        if m_count:
+            count = max(1, min(20, int(m_count.group(1))))
+
+        if budget is None:
+            return None
+        return {"budget": budget, "item_count": count}
 
     @staticmethod
     def _is_fuzzy_greeting(text: str) -> bool:
@@ -250,6 +305,36 @@ class OmniAIAgent:
                 top_text = "\n\n".join(c["content"] for c, _ in kb_hits)
                 prefix = "ข้อมูลและเงื่อนไขของร้าน KabShop มีดังนี้ครับ:\n\n" if is_th else "Here is our store information:\n\n"
                 return f"{prefix}{top_text}", [], "tier3-store-rag"
+
+        # 3.5 Budget / Bundle Builder (e.g. "มี 1500 จัดของ 10 อย่างให้หน่อย", "จัดชุดเปิดเทอม งบ 1000")
+        bundle_params = self._extract_bundle_params(raw_query) or self._extract_bundle_params(en_query)
+        if bundle_params:
+            bundle = self.rag.build_bundle(
+                query=combined,
+                budget=bundle_params["budget"],
+                item_count=bundle_params["item_count"],
+            )
+            items = bundle["items"]
+            if items:
+                lines = [
+                    f"{idx+1}. {p.get('name')} (SKU: {p.get('sku', 'N/A')}) — {p.get('price'):,.0f} บาท"
+                    if is_th
+                    else f"{idx+1}. {p.get('name')} (SKU: {p.get('sku', 'N/A')}) — {p.get('price'):,.0f} THB"
+                    for idx, p in enumerate(items)
+                ]
+                if is_th:
+                    reply = (
+                        f"จัดชุดสินค้า {len(items)} รายการให้อยู่ในงบ {bundle_params['budget']:,.0f} บาทเรียบร้อยแล้ว:\n\n"
+                        + "\n".join(lines)
+                        + f"\n\n💰 ยอดรวมทั้งหมด: {bundle['total_price']:,.0f} บาท (คงเหลืองบ {bundle['remaining_budget']:,.0f} บาท)"
+                    )
+                else:
+                    reply = (
+                        f"Here is your curated {len(items)}-item bundle within your {bundle_params['budget']:,.0f} THB budget:\n\n"
+                        + "\n".join(lines)
+                        + f"\n\nTotal: {bundle['total_price']:,.0f} THB (Remaining: {bundle['remaining_budget']:,.0f} THB)"
+                    )
+                return reply, [p["id"] for p in items if p.get("id")], "tier3-bundle-builder"
 
         # 4. Product RAG search (require product intent OR high similarity >= 0.81)
         product_intent_words = [

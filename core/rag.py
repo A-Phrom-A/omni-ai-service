@@ -111,3 +111,81 @@ class DualIndexRAG:
             if len(results) >= top_k:
                 break
         return results
+
+    def build_bundle(
+        self,
+        query: str,
+        budget: float,
+        item_count: int = 5,
+    ) -> Dict[str, Any]:
+        """Select up to `item_count` distinct in-stock items whose total price <= `budget`."""
+        in_stock = [p for p in self._products if int(p.get("stock", 1)) > 0 and float(p.get("price", 0)) > 0]
+        if not in_stock:
+            return {"items": [], "total_price": 0.0, "remaining_budget": budget}
+
+        # Score relevance using FAISS across all products
+        score_map: Dict[str, float] = {}
+        if self._prod_index is not None and self._products:
+            embedder = self._get_embedder()
+            q_vec = np.asarray(embedder.encode([f"query: {query}"], normalize_embeddings=True), dtype="float32")
+            scores, indices = self._prod_index.search(q_vec, len(self._products))
+            for i, s in zip(indices[0], scores[0]):
+                if 0 <= i < len(self._products):
+                    pid = self._products[i].get("id")
+                    if pid:
+                        score_map[pid] = float(s)
+
+        # Sort cheapest-first to check feasibility, but bias by relevance when budget allows
+        by_price = sorted(in_stock, key=lambda p: float(p.get("price", 0)))
+        by_rel = sorted(in_stock, key=lambda p: (-score_map.get(p.get("id", ""), 0.0), float(p.get("price", 0))))
+
+        picked: List[Dict[str, Any]] = []
+        picked_ids = set()
+        remaining = float(budget)
+
+        for slot in range(item_count):
+            slots_left = item_count - slot - 1
+
+            # Prefer highest-relevance item that keeps `slots_left` OTHER items affordable
+            chosen = None
+            for cand in by_rel:
+                cid = cand.get("id")
+                cprice = float(cand.get("price", 0))
+                if cid in picked_ids or cprice > remaining:
+                    continue
+                if slots_left > 0:
+                    other_cheapest = [
+                        float(p.get("price", 0))
+                        for p in by_price
+                        if p.get("id") not in picked_ids and p.get("id") != cid
+                    ]
+                    if len(other_cheapest) < slots_left:
+                        continue
+                    min_reserve = sum(other_cheapest[:slots_left])
+                    if cprice + min_reserve > remaining:
+                        continue
+                chosen = cand
+                break
+
+            if not chosen:
+                # Fallback to cheapest remaining item if still <= remaining
+                for cand in by_price:
+                    cid = cand.get("id")
+                    cprice = float(cand.get("price", 0))
+                    if cid not in picked_ids and cprice <= remaining:
+                        chosen = cand
+                        break
+
+            if not chosen:
+                break
+
+            picked.append(chosen)
+            picked_ids.add(chosen.get("id"))
+            remaining -= float(chosen.get("price", 0))
+
+        total = sum(float(p.get("price", 0)) for p in picked)
+        return {
+            "items": picked,
+            "total_price": round(total, 2),
+            "remaining_budget": round(float(budget) - total, 2),
+        }

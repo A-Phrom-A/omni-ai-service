@@ -100,3 +100,29 @@ def test_persona_and_guardrails(tmp_path, monkeypatch):
     assert "คู่แข่ง" not in reply
     assert "***" in reply
     assert reply.endswith("นะค่ะ")
+
+
+def test_budget_bundle_builder():
+    client = TestClient(app)
+    prods = [
+        {
+            "id": f"b-{i}",
+            "name": f"Stationery Item {i}",
+            "sku": f"KAB-TST-{i:03d}",
+            "description": "Back to school essential stationery item",
+            "price": float(40 + i * 15),
+            "stock": 20,
+            "tags": ["Education"],
+        }
+        for i in range(1, 13)
+    ]
+    agent.rag.index_products(prods)
+
+    r = client.post("/api/chat", json={"messages": [{"role": "user", "content": "มี 1500 จัดของ 10 อย่างให้หน่อย"}]})
+    assert r.status_code == 200
+    data = r.json()
+    assert len(data["productIds"]) == 10
+    assert data["engine_tier"] == "tier3-bundle-builder"
+    price_map = {p["id"]: p["price"] for p in prods}
+    total = sum(price_map[pid] for pid in data["productIds"])
+    assert total <= 1500.0
