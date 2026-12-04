@@ -1,5 +1,6 @@
 import json
 import re
+from difflib import SequenceMatcher
 from typing import Any, Dict, List, Optional
 import httpx
 
@@ -177,31 +178,46 @@ class OmniAIAgent:
 
         return (msg.content or "").strip(), collected_product_ids
 
+    @staticmethod
+    def _is_fuzzy_greeting(text: str) -> bool:
+        cleaned = re.sub(r"[\s!?.ครับค่ะนะจ๊ะๆ]+", "", text.strip().lower())
+        if not cleaned:
+            return False
+        if GREETING_RE.match(text.strip()):
+            return True
+        thai_greetings = ["สวัสดี", "หวัดดี", "ทักทาย", "ขอบคุณ", "ดีจ้า", "hello", "hi", "thanks"]
+        return any(SequenceMatcher(None, cleaned, g).ratio() >= 0.72 for g in thai_greetings)
+
     def _deterministic_fallback(
-        self, raw_query: str, en_query: str
+        self, raw_query: str, en_query: str, lang: str = "en"
     ) -> tuple[str, List[str], str]:
         combined = f"{raw_query} {en_query}".strip()
         low = combined.lower()
+        is_th = lang == "th"
 
-        # 1. Greeting / Chit-chat
-        if GREETING_RE.match(raw_query.strip()):
-            return (
-                "Hello! Welcome to KabShop. I can help you find stationery, check store hours/policies, "
-                "or verify payment slips. How can I assist you today?",
-                [],
-                "tier3-chitchat",
+        # 1. Greeting / Chit-chat (including fuzzy typos like "สวสดี")
+        if self._is_fuzzy_greeting(raw_query):
+            msg = (
+                "สวัสดีครับ! ยินดีต้อนรับสู่ KabShop ✨ ผมช่วยแนะนำเครื่องเขียน ตรวจสลิป และตอบคำถามเกี่ยวกับร้านได้ครับ อยากให้ช่วยเรื่องไหนดีครับ?"
+                if is_th
+                else "Hello! Welcome to KabShop. I can help you find stationery, check store hours/policies, or verify payment slips. How can I assist you today?"
             )
+            return msg, [], "tier3-chitchat"
 
         # 2. Ambiguous / too short
         if len(raw_query.strip()) <= 4 and not any(k in low for k in ["pen", "book", "ปากกา", "สมุด"]):
-            return (
-                "I'd love to help! Could you clarify what you're looking for?\n"
+            msg = (
+                "ยินดีช่วยดูแลครับ! ไม่ทราบว่าต้องการสอบถามเรื่องไหนเอ่ย?\n"
+                "1. เวลาเปิด-ปิดร้าน, เบอร์ติดต่อ, ใบกำกับภาษี หรือการเคลมสินค้า\n"
+                "2. แนะนำสินค้า (ปากกา, สมุด, อุปกรณ์เครื่องเขียน, หนังสือ)\n"
+                "3. แก้ปัญหาการใช้งาน หรือตรวจสอบสลิป/ออเดอร์"
+                if is_th
+                else "I'd love to help! Could you clarify what you're looking for?\n"
                 "1. Opening hours, contact info, or tax invoice / warranty policy\n"
                 "2. Product recommendations (pens, notebooks, tools, books)\n"
-                "3. Troubleshooting or checking an order / payment slip",
-                [],
-                "tier3-clarify",
+                "3. Troubleshooting or checking an order / payment slip"
             )
+            return msg, [], "tier3-clarify"
 
         # 3. Store Knowledge / Policy / Troubleshooting check
         store_hints = [
@@ -213,26 +229,30 @@ class OmniAIAgent:
             kb_hits = self.rag.search_knowledge(combined, top_k=2)
             if kb_hits:
                 top_text = "\n\n".join(c["content"] for c, _ in kb_hits)
-                return f"Here is our store information:\n\n{top_text}", [], "tier3-store-rag"
+                prefix = "ข้อมูลและเงื่อนไขของร้าน KabShop มีดังนี้ครับ:\n\n" if is_th else "Here is our store information:\n\n"
+                return f"{prefix}{top_text}", [], "tier3-store-rag"
 
-        # 4. Product RAG search
+        # 4. Product RAG search (with confidence threshold so random words don't dump products)
         prod_hits = self.rag.search_products(combined, top_k=4)
-        if prod_hits:
+        confident_hits = [(p, s) for p, s in prod_hits if s >= self.settings.rag_confidence_threshold]
+        if confident_hits:
             lines = [
                 f"- {p.get('name')} (SKU: {p.get('sku', 'N/A')}, {p.get('price')} THB): {p.get('description', '')}"
-                for p, _ in prod_hits
+                for p, _ in confident_hits
             ]
+            prefix = "สินค้าที่ตรงกับความต้องการของคุณมีดังนี้ครับ:\n\n" if is_th else "Here are the best matching products I found for you:\n\n"
             return (
-                "Here are the best matching products I found for you:\n\n" + "\n".join(lines),
-                [p["id"] for p, _ in prod_hits if p.get("id")],
+                f"{prefix}" + "\n".join(lines),
+                [p["id"] for p, _ in confident_hits if p.get("id")],
                 "tier3-product-rag",
             )
 
-        return (
-            "I couldn't find an exact match. Could you share a bit more detail—such as a product category, budget, or store question?",
-            [],
-            "tier3-clarify",
+        msg = (
+            "ขออภัยครับ ยังไม่แน่ใจว่าต้องการสอบถามเรื่องใด สามารถพิมพ์รายละเอียดเพิ่มเติม (เช่น ชื่อสินค้า งบประมาณ หรือคำถามเกี่ยวกับร้าน) ได้เลยนะครับ"
+            if is_th
+            else "I couldn't find an exact match. Could you share a bit more detail—such as a product category, budget, or store question?"
         )
+        return msg, [], "tier3-clarify"
 
     def handle_chat(
         self,
@@ -295,9 +315,10 @@ class OmniAIAgent:
 
         # Tier 3: Deterministic Fuzzy + Dual-FAISS Fallback
         if not en_reply:
-            en_reply, product_ids, tier_used = self._deterministic_fallback(last_raw, en_last)
-
-        final_reply = self.translator.from_english(en_reply, target_lang)
+            en_reply, product_ids, tier_used = self._deterministic_fallback(last_raw, en_last, lang=target_lang)
+            final_reply = en_reply if target_lang == "th" and not self.translator.base_url else self.translator.from_english(en_reply, target_lang)
+        else:
+            final_reply = self.translator.from_english(en_reply, target_lang)
 
         return {
             "reply": final_reply,
