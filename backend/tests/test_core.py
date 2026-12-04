@@ -74,3 +74,29 @@ def test_chitchat_store_qa_and_product_rag():
     assert r5.status_code == 200
     assert r5.json()["productIds"] == []
     assert "KabShop" in r5.json()["reply"]
+
+
+def test_persona_and_guardrails(tmp_path, monkeypatch):
+    import backend.main as bm
+    monkeypatch.setattr(bm, "PERSONA_FILE", tmp_path / "persona.json")
+    client = TestClient(app)
+
+    r_put = client.put(
+        "/api/config/persona",
+        json={
+            "bot_name": "NongJade",
+            "gender": "female",
+            "ending_particle": "นะค่ะ",
+            "intro_message": "สวัสดีค่ะ ชื่อน้องหยก ผู้ช่วยร้าน KabShop (ห้ามพูดคำว่า คู่แข่ง)",
+            "forbidden_words": ["คู่แข่ง"],
+        },
+    )
+    assert r_put.status_code == 200
+
+    r_chat = client.post("/api/chat", json={"messages": [{"role": "user", "content": "คุณคือใคร"}]})
+    assert r_chat.status_code == 200
+    reply = r_chat.json()["reply"]
+    assert "น้องหยก" in reply
+    assert "คู่แข่ง" not in reply
+    assert "***" in reply
+    assert reply.endswith("นะค่ะ")

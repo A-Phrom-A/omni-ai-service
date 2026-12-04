@@ -4,7 +4,7 @@ from difflib import SequenceMatcher
 from typing import Any, Dict, List, Optional
 import httpx
 
-from core.config import AISettings
+from core.config import AISettings, BotPersona
 from core.ocr import HybridOCR
 from core.rag import DualIndexRAG
 from core.translator import LanguageGate
@@ -71,8 +71,9 @@ class OmniAIAgent:
     Language Gate -> 3-Tier LLM (DeepSeek-V3 -> Local EN Model -> Fuzzy Fallback) -> Dual FAISS + OCR -> Translate Back
     """
 
-    def __init__(self, settings: Optional[AISettings] = None):
+    def __init__(self, settings: Optional[AISettings] = None, persona: Optional[BotPersona] = None):
         self.settings = settings or AISettings()
+        self.persona = persona or BotPersona()
         self.rag = DualIndexRAG(self.settings.embedding_model)
         self.ocr = HybridOCR(self.settings.typhoon_ocr_api_key, self.settings.typhoon_ocr_url)
         self.translator = LanguageGate(
@@ -144,16 +145,23 @@ class OmniAIAgent:
         from openai import OpenAI
 
         client = OpenAI(base_url=base_url, api_key=api_key or "local-key", timeout=25.0)
+        forbidden_rule = (
+            f"6. NEVER use these forbidden words/phrases: {', '.join(self.persona.forbidden_words)}.\n"
+            if self.persona.forbidden_words
+            else ""
+        )
         system_msg = {
             "role": "system",
             "content": (
-                "You are KabShop's helpful, warm, human-like AI concierge. Think and respond in clear English.\n"
+                f"You are {self.persona.bot_name} (persona gender: {self.persona.gender}), KabShop's helpful, warm AI concierge. "
+                "Think and respond in clear English.\n"
                 "Rules:\n"
                 "1. For normal greetings/thanks/chit-chat, reply naturally WITHOUT calling any tool.\n"
                 "2. For store hours, contact info, promotions, tax invoices, warranty claim evidence, or troubleshooting, call `search_store_knowledge`.\n"
                 "3. For product recommendations or searches, call `search_products_rag`.\n"
                 "4. If the user's message is very vague (e.g. 'help', 'time') or tool confidence is low, ask 1 polite clarifying question with 2-3 options.\n"
-                "5. Keep exact product names, SKUs, prices, phone numbers, and order IDs unchanged. If human intervention is needed (refund/claim submission), advise switching to 'Talk to Admin'."
+                "5. Keep exact product names, SKUs, prices, phone numbers, and order IDs unchanged. If human intervention is needed (refund/claim submission), advise switching to 'Talk to Admin'.\n"
+                f"{forbidden_rule}"
             ),
         }
 
@@ -197,11 +205,21 @@ class OmniAIAgent:
 
         # 1. Greeting / Identity / Chit-chat
         identity_hints = ["ใคร", "who are you", "what can you do", "ทำอะไรได้", "ชื่ออะไร", "ชื่อไร"]
-        if self._is_fuzzy_greeting(raw_query) or any(h in low for h in identity_hints):
+        if any(h in low for h in identity_hints):
+            if is_th and self.persona.intro_message:
+                return self.persona.intro_message, [], "tier3-identity"
             msg = (
-                "สวัสดีครับ! ผมคือ AI Assistant ของร้าน KabShop ✨ สามารถช่วยแนะนำเครื่องเขียน, ตอบคำถามร้าน (เวลาเปิด-ปิด, ใบกำกับภาษี, การเคลม), และอ่านสลิป/เอกสารผ่าน OCR ได้ครับ มีอะไรให้ช่วยไหมครับ?"
+                f"สวัสดีครับ! ผมชื่อ {self.persona.bot_name} ผู้ช่วยร้าน KabShop ✨ ช่วยแนะนำสินค้า ตอบคำถามร้าน และอ่านสลิป OCR ได้"
                 if is_th
-                else "Hello! I'm KabShop's AI Assistant. I can help recommend stationery, answer store policies (hours, tax invoice, warranty), and verify slips/documents via OCR. How can I help you?"
+                else f"Hello! I'm {self.persona.bot_name} ({self.persona.gender}), KabShop's AI Assistant. I can recommend stationery, answer store policies, and read slips/documents via OCR."
+            )
+            return msg, [], "tier3-identity"
+
+        if self._is_fuzzy_greeting(raw_query):
+            msg = (
+                f"สวัสดี! ผมชื่อ {self.persona.bot_name} ยินดีต้อนรับสู่ KabShop ✨ มีอะไรให้ช่วยดูแลไหม"
+                if is_th
+                else f"Hello! I'm {self.persona.bot_name}, welcome to KabShop. How can I assist you today?"
             )
             return msg, [], "tier3-chitchat"
 
@@ -261,6 +279,20 @@ class OmniAIAgent:
             else "I couldn't find an exact match. Could you share a bit more detail—such as a product category, budget, or store question?"
         )
         return msg, [], "tier3-clarify"
+
+    def _apply_persona_guardrails(self, text: str, target_lang: str) -> str:
+        cleaned = text.strip()
+        # 1. Remove any forbidden words/phrases
+        for bad in self.persona.forbidden_words:
+            bad_s = bad.strip()
+            if bad_s:
+                cleaned = re.sub(re.escape(bad_s), "***", cleaned, flags=re.IGNORECASE)
+
+        # 2. Append custom ending particle if configured (mainly for Thai replies)
+        ending = (self.persona.ending_particle or "").strip()
+        if ending and target_lang == "th" and not cleaned.endswith(ending):
+            cleaned = f"{cleaned} {ending}"
+        return cleaned
 
     def handle_chat(
         self,
@@ -327,6 +359,8 @@ class OmniAIAgent:
             final_reply = en_reply if target_lang == "th" and not self.translator.base_url else self.translator.from_english(en_reply, target_lang)
         else:
             final_reply = self.translator.from_english(en_reply, target_lang)
+
+        final_reply = self._apply_persona_guardrails(final_reply, target_lang)
 
         return {
             "reply": final_reply,

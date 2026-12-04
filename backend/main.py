@@ -1,7 +1,9 @@
+import json
 import os
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 import httpx
 from dotenv import load_dotenv
@@ -12,9 +14,22 @@ from pydantic import BaseModel
 
 load_dotenv()
 
-from core import AISettings, OmniAIAgent
+from core import AISettings, BotPersona, OmniAIAgent
 
-agent = OmniAIAgent(AISettings())
+PERSONA_FILE = Path(__file__).resolve().parent / "persona_config.json"
+
+
+def _load_persona() -> BotPersona:
+    if PERSONA_FILE.exists():
+        try:
+            data = json.loads(PERSONA_FILE.read_text(encoding="utf-8"))
+            return BotPersona(**data)
+        except Exception:
+            pass
+    return BotPersona()
+
+
+agent = OmniAIAgent(AISettings(), persona=_load_persona())
 SAMPLE_KB_PATH = Path(__file__).resolve().parent.parent / "core" / "sample_data" / "store_knowledge_en.md"
 
 
@@ -67,6 +82,14 @@ class IngestProductsRequest(BaseModel):
     products: List[Dict[str, Any]]
 
 
+class PersonaUpdateRequest(BaseModel):
+    bot_name: str
+    gender: Literal["male", "female", "neutral"] = "male"
+    ending_particle: str = ""
+    intro_message: str = ""
+    forbidden_words: List[str] = []
+
+
 @app.get("/")
 def serve_playground():
     html_path = Path(__file__).resolve().parent.parent / "frontend" / "index.html"
@@ -83,6 +106,27 @@ def health():
         "kb_chunks": len(agent.rag._kb_chunks),
         "indexed_products": len(agent.rag._products),
     }
+
+
+@app.get("/api/config/persona")
+def get_persona():
+    return asdict(agent.persona)
+
+
+@app.put("/api/config/persona")
+def update_persona(req: PersonaUpdateRequest):
+    agent.persona = BotPersona(
+        bot_name=req.bot_name.strip() or "KabBot",
+        gender=req.gender,
+        ending_particle=req.ending_particle.strip(),
+        intro_message=req.intro_message.strip(),
+        forbidden_words=[w.strip() for w in req.forbidden_words if w.strip()],
+    )
+    PERSONA_FILE.write_text(
+        json.dumps(asdict(agent.persona), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return {"status": "ok", "persona": asdict(agent.persona)}
 
 
 @app.post("/api/ingest/knowledge")

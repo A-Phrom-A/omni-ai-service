@@ -1,5 +1,19 @@
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import List
+
+
+@dataclass
+class BotPersona:
+    bot_name: str = "KabBot"
+    gender: str = "male"  # male | female | neutral
+    ending_particle: str = "ครับ"
+    intro_message: str = (
+        "สวัสดีครับ! ผมชื่อ KabBot ผู้ช่วยแนะนำสินค้าของร้าน KabShop ✨ "
+        "สามารถช่วยแนะนำเครื่องเขียน, ตอบคำถามร้าน (เวลาเปิด-ปิด, ใบกำกับภาษี, การเคลม), "
+        "และอ่านสลิป/เอกสารผ่าน OCR ได้ครับ"
+    )
+    forbidden_words: List[str] = field(default_factory=list)
 
 
 @dataclass
