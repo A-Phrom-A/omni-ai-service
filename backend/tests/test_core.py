@@ -126,3 +126,9 @@ def test_budget_bundle_builder():
     price_map = {p["id"]: p["price"] for p in prods}
     total = sum(price_map[pid] for pid in data["productIds"])
     assert total <= 1500.0
+
+    # Back-to-school bundle ("เปิดเทอม" should NOT trigger store opening hours)
+    r2 = client.post("/api/chat", json={"messages": [{"role": "user", "content": "ช่วยจัดชุดต้อนรับเปิดเทอม งบ 1000"}]})
+    assert r2.status_code == 200
+    assert r2.json()["engine_tier"] == "tier3-bundle-builder"
+    assert len(r2.json()["productIds"]) == 5

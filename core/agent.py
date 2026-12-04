@@ -293,20 +293,7 @@ class OmniAIAgent:
             )
             return msg, [], "tier3-clarify"
 
-        # 3. Store Knowledge / Policy / Troubleshooting check
-        store_hints = [
-            "open", "close", "hour", "time", "phone", "contact", "line", "promo", "free", "ship",
-            "tax", "invoice", "claim", "warranty", "return", "cart", "login", "guest", "qr", "promptpay",
-            "เปิด", "ปิด", "กี่โมง", "กี้โม่ง", "เบอร์", "ติดต่อ", "โปร", "ส่งฟรี", "ค่าส่ง", "ภาษี", "เคลม", "ตะกร้า", "จ่าย",
-        ]
-        if any(h in low for h in store_hints):
-            kb_hits = self.rag.search_knowledge(combined, top_k=2)
-            if kb_hits:
-                top_text = "\n\n".join(c["content"] for c, _ in kb_hits)
-                prefix = "ข้อมูลและเงื่อนไขของร้าน KabShop มีดังนี้ครับ:\n\n" if is_th else "Here is our store information:\n\n"
-                return f"{prefix}{top_text}", [], "tier3-store-rag"
-
-        # 3.5 Budget / Bundle Builder (e.g. "มี 1500 จัดของ 10 อย่างให้หน่อย", "จัดชุดเปิดเทอม งบ 1000")
+        # 3. Budget / Bundle Builder (check BEFORE store hints so "เปิดเทอม" doesn't collide with "เปิดร้าน")
         bundle_params = self._extract_bundle_params(raw_query) or self._extract_bundle_params(en_query)
         if bundle_params:
             bundle = self.rag.build_bundle(
@@ -335,6 +322,20 @@ class OmniAIAgent:
                         + f"\n\nTotal: {bundle['total_price']:,.0f} THB (Remaining: {bundle['remaining_budget']:,.0f} THB)"
                     )
                 return reply, [p["id"] for p in items if p.get("id")], "tier3-bundle-builder"
+
+        # 3.5 Store Knowledge / Policy / Troubleshooting check
+        store_hints = [
+            "open", "close", "hour", "time", "phone", "contact", "line", "promo", "free", "ship",
+            "tax", "invoice", "claim", "warranty", "return", "cart", "login", "guest", "qr", "promptpay",
+            "เปิดร้าน", "ปิดร้าน", "เปิดปิด", "เปิด-ปิด", "กี่โมง", "กี้โม่ง", "เบอร์", "ติดต่อ",
+            "โปรโมชั่น", "ส่งฟรี", "ค่าส่ง", "ภาษี", "เคลม", "ตะกร้า", "จ่ายเงิน",
+        ]
+        if any(h in low for h in store_hints):
+            kb_hits = self.rag.search_knowledge(combined, top_k=2)
+            if kb_hits:
+                top_text = "\n\n".join(c["content"] for c, _ in kb_hits)
+                prefix = "ข้อมูลและเงื่อนไขของร้าน KabShop มีดังนี้ครับ:\n\n" if is_th else "Here is our store information:\n\n"
+                return f"{prefix}{top_text}", [], "tier3-store-rag"
 
         # 4. Product RAG search (require product intent OR high similarity >= 0.81)
         product_intent_words = [
