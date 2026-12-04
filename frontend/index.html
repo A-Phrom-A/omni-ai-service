@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Omni AI Service — Test Playground</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-emerald-950 text-white min-h-screen p-6">
+  <div class="max-w-4xl mx-auto space-y-6">
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-amber-400/30 pb-4">
+      <div>
+        <h1 class="text-2xl font-bold text-amber-300">Omni AI Service — Test Playground</h1>
+        <p class="text-xs text-white/70">ทดสอบ Core + Backend แยกอิสระ (English-Core + Dual RAG + Hybrid OCR + 3-Tier LLM)</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <input id="apiUrl" type="text" value="http://127.0.0.1:7861"
+          class="bg-black/50 border border-amber-400/30 rounded-lg px-3 py-1.5 text-xs w-48" />
+        <button onclick="checkHealth()" class="px-3 py-1.5 rounded-lg bg-amber-400 text-black text-xs font-semibold">
+          Check Health
+        </button>
+      </div>
+    </div>
+
+    <div id="healthBox" class="text-xs bg-black/40 border border-white/10 rounded-xl p-3 text-emerald-300">
+      Status: กด "Check Health" เพื่อตรวจสอบ Backend (พอร์ต 7861)
+    </div>
+
+    <!-- Quick Replies -->
+    <div class="flex flex-wrap gap-2">
+      <button onclick="sendQuick('HI')" class="px-3 py-1.5 rounded-full bg-white/10 hover:bg-amber-400/20 border border-white/15 text-xs">👋 HI</button>
+      <button onclick="sendQuick('เปิดกี้โม่ง เบอร์โทรอะไร')" class="px-3 py-1.5 rounded-full bg-white/10 hover:bg-amber-400/20 border border-white/15 text-xs">🕒 เปิดกี้โม่ง / เบอร์โทร</button>
+      <button onclick="sendQuick('ร้านรับออกใบกำกับภาษีไหม')" class="px-3 py-1.5 rounded-full bg-white/10 hover:bg-amber-400/20 border border-white/15 text-xs">🧾 ใบกำกับภาษี</button>
+      <button onclick="sendQuick('เคลมสินค้าต้องใช้อะไรบ้าง')" class="px-3 py-1.5 rounded-full bg-white/10 hover:bg-amber-400/20 border border-white/15 text-xs">📦 หลักฐานเคลมสินค้า</button>
+      <button onclick="sendQuick('Looking for a luxury fountain pen')" class="px-3 py-1.5 rounded-full bg-white/10 hover:bg-amber-400/20 border border-white/15 text-xs">✒️ Luxury Pen (EN)</button>
+    </div>
+
+    <!-- Chat Box -->
+    <div id="chatLog" class="bg-black/50 border border-amber-400/25 rounded-2xl p-4 h-[380px] overflow-y-auto space-y-3"></div>
+
+    <!-- Controls -->
+    <div class="space-y-3">
+      <div class="flex gap-2">
+        <input id="msgInput" type="text" placeholder="พิมพ์ข้อความ (ไทย / อังกฤษ / คำผิด)..."
+          onkeydown="if(event.key==='Enter') sendChat()"
+          class="flex-1 bg-black/60 border border-amber-400/30 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-amber-400" />
+        <button onclick="sendChat()" class="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-semibold text-sm">
+          ส่งข้อความ
+        </button>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-3 bg-black/40 border border-white/10 rounded-xl p-3">
+        <span class="text-xs text-amber-200 font-semibold">ทดสอบ OCR (สลิป / เอกสาร):</span>
+        <input id="ocrFile" type="file" accept="image/*" class="text-xs text-white/80" />
+        <button onclick="sendOCR()" class="px-4 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-semibold text-xs">
+          ส่งรูปให้ AI อ่าน OCR
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const history = [];
+
+    function appendBubble(role, text, meta = "") {
+      const log = document.getElementById("chatLog");
+      const div = document.createElement("div");
+      div.className = role === "user" ? "text-right" : "text-left";
+      div.innerHTML = `
+        <div class="inline-block max-w-[85%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap ${
+          role === "user" ? "bg-amber-400 text-black" : "bg-white/10 border border-white/15 text-white"
+        }">${text.replace(/</g, "&lt;")}</div>
+        ${meta ? `<div class="text-[11px] text-amber-300/70 mt-1">${meta}</div>` : ""}
+      `;
+      log.appendChild(div);
+      log.scrollTop = log.scrollHeight;
+    }
+
+    async function checkHealth() {
+      const url = document.getElementById("apiUrl").value;
+      const box = document.getElementById("healthBox");
+      try {
+        const res = await fetch(`${url}/health`);
+        const data = await res.json();
+        box.textContent = "Health OK: " + JSON.stringify(data);
+      } catch (e) {
+        box.textContent = "Error: ไม่สามารถเชื่อมต่อ " + url;
+      }
+    }
+
+    function sendQuick(text) {
+      document.getElementById("msgInput").value = text;
+      sendChat();
+    }
+
+    async function sendChat() {
+      const input = document.getElementById("msgInput");
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = "";
+      history.push({ role: "user", content: text });
+      appendBubble("user", text);
+
+      const url = document.getElementById("apiUrl").value;
+      const res = await fetch(`${url}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: history }),
+      });
+      const data = await res.json();
+      history.push({ role: "assistant", content: data.reply });
+      const meta = `Tier: ${data.engine_tier} | Lang: ${data.detected_lang} | ProductIDs: ${(data.productIds || []).join(", ") || "none"}`;
+      appendBubble("assistant", data.reply, meta);
+    }
+
+    async function sendOCR() {
+      const fileInput = document.getElementById("ocrFile");
+      if (!fileInput.files.length) return alert("กรุณาเลือกไฟล์รูปสลิปหรือเอกสารก่อน");
+      const form = new FormData();
+      form.append("file", fileInput.files[0]);
+      form.append("message", document.getElementById("msgInput").value || "Please check this slip/document.");
+      appendBubble("user", `[Uploaded Image: ${fileInput.files[0].name}]`);
+
+      const url = document.getElementById("apiUrl").value;
+      const res = await fetch(`${url}/api/chat/ocr`, { method: "POST", body: form });
+      const data = await res.json();
+      const meta = `OCR: ${data.ocr_engine} | Tier: ${data.engine_tier} | Extracted: ${(data.ocr_text || "").slice(0, 80)}...`;
+      appendBubble("assistant", data.reply, meta);
+    }
+  </script>
+</body>
+</html>

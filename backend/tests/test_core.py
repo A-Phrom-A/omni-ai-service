@@ -1,0 +1,65 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from fastapi.testclient import TestClient
+from backend.main import app, agent
+
+SAMPLE_PRODUCTS = [
+    {
+        "id": "p-1",
+        "name": "Emerald Gold 18K Fountain Pen",
+        "sku": "KAB-PEN-001",
+        "description": "Luxury emerald green resin fountain pen with 18k gold nib for smooth executive writing.",
+        "price": 1890.0,
+        "stock": 25,
+        "tags": ["Premium", "Luxury"],
+    },
+    {
+        "id": "p-2",
+        "name": "A5 Emerald Hardcover Notebook",
+        "sku": "KAB-NBK-001",
+        "description": "100gsm eye-care cream paper, 160 pages, 180-degree lay-flat binding.",
+        "price": 240.0,
+        "stock": 60,
+        "tags": ["Premium", "Education"],
+    },
+]
+
+
+def test_health_and_ingest():
+    client = TestClient(app)
+    r = client.get("/health")
+    assert r.status_code == 200
+
+    r_kb = client.post(
+        "/api/ingest/knowledge",
+        json={"markdown": (Path(__file__).resolve().parents[2] / "core" / "sample_data" / "store_knowledge_en.md").read_text(encoding="utf-8")},
+    )
+    assert r_kb.status_code == 200
+    assert r_kb.json()["kb_chunks"] >= 5
+
+    r_p = client.post("/api/ingest/products", json={"products": SAMPLE_PRODUCTS})
+    assert r_p.status_code == 200
+    assert r_p.json()["indexed_products"] == 2
+
+
+def test_chitchat_store_qa_and_product_rag():
+    client = TestClient(app)
+    agent.rag.index_products(SAMPLE_PRODUCTS)
+
+    # 1. Greeting should not dump products
+    r1 = client.post("/api/chat", json={"messages": [{"role": "user", "content": "HI"}]})
+    assert r1.status_code == 200
+    assert r1.json()["productIds"] == []
+
+    # 2. Store Q&A (Tax invoice / opening hours)
+    r2 = client.post("/api/chat", json={"messages": [{"role": "user", "content": "Do you issue tax invoice and what are your opening hours?"}]})
+    assert r2.status_code == 200
+    assert "09:00" in r2.json()["reply"] or "Tax Invoice" in r2.json()["reply"]
+
+    # 3. Product RAG
+    r3 = client.post("/api/chat", json={"messages": [{"role": "user", "content": "Looking for a smooth luxury fountain pen"}]})
+    assert r3.status_code == 200
+    assert "p-1" in r3.json()["productIds"]
