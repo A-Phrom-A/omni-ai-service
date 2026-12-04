@@ -327,10 +327,10 @@ class OmniAIAgent:
         store_hints = [
             "open", "close", "hour", "time", "phone", "contact", "line", "promo", "free", "ship",
             "tax", "invoice", "claim", "warranty", "return", "cart", "login", "guest", "qr", "promptpay",
-            "เปิดร้าน", "ปิดร้าน", "เปิดปิด", "เปิด-ปิด", "กี่โมง", "กี้โม่ง", "เบอร์", "ติดต่อ",
-            "โปรโมชั่น", "ส่งฟรี", "ค่าส่ง", "ภาษี", "เคลม", "ตะกร้า", "จ่ายเงิน",
+            "กี่โมง", "กี้โม่ง", "เบอร์", "ติดต่อ", "โปรโมชั่น", "ส่งฟรี", "ค่าส่ง", "ภาษี", "เคลม", "ตะกร้า", "จ่ายเงิน",
         ]
-        if any(h in low for h in store_hints):
+        is_store_hours = ("เปิด" in low or "ปิด" in low or "ปืด" in low) and "เปิดเทอม" not in low
+        if is_store_hours or any(h in low for h in store_hints):
             kb_hits = self.rag.search_knowledge(combined, top_k=2)
             if kb_hits:
                 top_text = "\n\n".join(c["content"] for c, _ in kb_hits)

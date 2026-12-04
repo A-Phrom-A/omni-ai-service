@@ -132,3 +132,8 @@ def test_budget_bundle_builder():
     assert r2.status_code == 200
     assert r2.json()["engine_tier"] == "tier3-bundle-builder"
     assert len(r2.json()["productIds"]) == 5
+
+    r_open = client.post("/api/chat", json={"messages": [{"role": "user", "content": "ร้านเปิดไหม"}]})
+    assert r_open.status_code == 200
+    assert r_open.json()["engine_tier"] == "tier3-store-rag"
+    assert "09:00" in r_open.json()["reply"]
