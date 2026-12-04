@@ -64,8 +64,13 @@ def test_chitchat_store_qa_and_product_rag():
     assert r3.status_code == 200
     assert "p-1" in r3.json()["productIds"]
 
-    # 4. Thai greeting typo ("สวสดี") should respond in Thai and NOT dump products
+    # 4. Thai greeting typo ("สวสดี") & identity ("นายคือใคร") should respond in Thai and NOT dump products
     r4 = client.post("/api/chat", json={"messages": [{"role": "user", "content": "สวสดี"}]})
     assert r4.status_code == 200
     assert r4.json()["productIds"] == []
     assert "สวัสดี" in r4.json()["reply"]
+
+    r5 = client.post("/api/chat", json={"messages": [{"role": "user", "content": "นายคือใคร"}]})
+    assert r5.status_code == 200
+    assert r5.json()["productIds"] == []
+    assert "KabShop" in r5.json()["reply"]

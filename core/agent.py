@@ -195,12 +195,13 @@ class OmniAIAgent:
         low = combined.lower()
         is_th = lang == "th"
 
-        # 1. Greeting / Chit-chat (including fuzzy typos like "สวสดี")
-        if self._is_fuzzy_greeting(raw_query):
+        # 1. Greeting / Identity / Chit-chat
+        identity_hints = ["ใคร", "who are you", "what can you do", "ทำอะไรได้", "ชื่ออะไร", "ชื่อไร"]
+        if self._is_fuzzy_greeting(raw_query) or any(h in low for h in identity_hints):
             msg = (
-                "สวัสดีครับ! ยินดีต้อนรับสู่ KabShop ✨ ผมช่วยแนะนำเครื่องเขียน ตรวจสลิป และตอบคำถามเกี่ยวกับร้านได้ครับ อยากให้ช่วยเรื่องไหนดีครับ?"
+                "สวัสดีครับ! ผมคือ AI Assistant ของร้าน KabShop ✨ สามารถช่วยแนะนำเครื่องเขียน, ตอบคำถามร้าน (เวลาเปิด-ปิด, ใบกำกับภาษี, การเคลม), และอ่านสลิป/เอกสารผ่าน OCR ได้ครับ มีอะไรให้ช่วยไหมครับ?"
                 if is_th
-                else "Hello! Welcome to KabShop. I can help you find stationery, check store hours/policies, or verify payment slips. How can I assist you today?"
+                else "Hello! I'm KabShop's AI Assistant. I can help recommend stationery, answer store policies (hours, tax invoice, warranty), and verify slips/documents via OCR. How can I help you?"
             )
             return msg, [], "tier3-chitchat"
 
@@ -232,9 +233,16 @@ class OmniAIAgent:
                 prefix = "ข้อมูลและเงื่อนไขของร้าน KabShop มีดังนี้ครับ:\n\n" if is_th else "Here is our store information:\n\n"
                 return f"{prefix}{top_text}", [], "tier3-store-rag"
 
-        # 4. Product RAG search (with confidence threshold so random words don't dump products)
+        # 4. Product RAG search (require product intent OR high similarity >= 0.81)
+        product_intent_words = [
+            "ปากกา", "ดินสอ", "สมุด", "หนังสือ", "ยางลบ", "คัตเตอร์", "ไม้บรรทัด", "เทป", "ลบคำผิด",
+            "แนะนำ", "หา", "ซื้อ", "ราคา", "บาท", "ชุด", "เครื่องเขียน",
+            "pen", "pencil", "notebook", "book", "eraser", "ruler", "cutter", "tape", "recommend", "buy", "price", "stationery",
+        ]
+        has_prod_intent = any(w in low for w in product_intent_words)
+        prod_threshold = 0.70 if has_prod_intent else 0.82
         prod_hits = self.rag.search_products(combined, top_k=4)
-        confident_hits = [(p, s) for p, s in prod_hits if s >= self.settings.rag_confidence_threshold]
+        confident_hits = [(p, s) for p, s in prod_hits if s >= prod_threshold]
         if confident_hits:
             lines = [
                 f"- {p.get('name')} (SKU: {p.get('sku', 'N/A')}, {p.get('price')} THB): {p.get('description', '')}"

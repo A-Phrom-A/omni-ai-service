@@ -116,7 +116,18 @@ async def chat_with_ocr(
 ):
     img_bytes = await file.read()
     ocr_res = agent.ocr.extract_text(img_bytes)
+    if ocr_res.get("engine") == "ocr-error":
+        return {
+            "reply": f"⚠️ ระบบ OCR ยังไม่พร้อมใช้งาน: {ocr_res.get('error', 'Unknown error')}",
+            "productIds": [],
+            "engine_tier": "ocr-error",
+            "ocr_engine": "ocr-error",
+            "ocr_text": None,
+        }
     extracted = ocr_res.get("text", "")
     result = agent.handle_chat([{"role": "user", "content": message}], ocr_text=extracted)
+    if result.get("engine_tier", "").startswith("tier3"):
+        result["reply"] = f"📄 ข้อความที่อ่านได้จากภาพ ({ocr_res.get('engine')}):\n\n{extracted or '(ไม่พบข้อความในภาพ)'}"
+        result["productIds"] = []
     result["ocr_engine"] = ocr_res.get("engine")
     return result
