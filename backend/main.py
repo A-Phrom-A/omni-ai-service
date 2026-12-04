@@ -7,6 +7,7 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 load_dotenv()
@@ -64,6 +65,14 @@ class IngestKnowledgeRequest(BaseModel):
 
 class IngestProductsRequest(BaseModel):
     products: List[Dict[str, Any]]
+
+
+@app.get("/")
+def serve_playground():
+    html_path = Path(__file__).resolve().parent.parent / "frontend" / "index.html"
+    if html_path.exists():
+        return FileResponse(html_path)
+    return {"status": "ok", "docs": "/docs"}
 
 
 @app.get("/health")
